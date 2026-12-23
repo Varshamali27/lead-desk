@@ -102,3 +102,31 @@ test('today leads count includes leads already stored in the database', async ()
 });
 
 
+test('admin lead list includes owner names and notes counts', async () => {
+  const t = await startTestServer();
+
+  addUser(t.db, { id: 1, role: 'admin', team: 'sales' });
+  addUser(t.db, { id: 2, role: 'member', team: 'sales' });
+
+  const result = t.db.prepare(
+    `INSERT INTO leads (name, email, message, team, owner_id)
+     VALUES (?, ?, ?, ?, ?)`,
+  ).run('Test Lead', 'lead@mail.example', 'Hello', 'sales', 2);
+
+  const leadId = Number(result.lastInsertRowid);
+
+  t.db.prepare(
+    `INSERT INTO notes (lead_id, author_id, body, content)
+     VALUES (?, ?, ?, ?)`,
+  ).run(leadId, 1, 'Follow up', 'Follow up');
+
+  const res = await t.request('/api/leads', { userId: 1 });
+
+  assert.equal(res.status, 200);
+  assert.equal(res.body.length, 1);
+  assert.equal(res.body[0].owner_name, 'User 2');
+  assert.equal(res.body[0].notes_count, 1);
+
+  await t.close();
+});
+
