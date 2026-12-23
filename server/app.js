@@ -1,3 +1,4 @@
+
 import express from 'express';
 import { createMailer } from './lib/mailer.js';
 import { leadScope } from './lib/access.js';
@@ -26,6 +27,15 @@ export function createApp({ db, mailer = createMailer(db), clock = () => new Dat
     next();
   }
 
+  // Check whether the current user is allowed to access a lead.
+  function findAccessibleLead(user, leadId) {
+    const scope = leadScope(user);
+
+    return db
+      .prepare(`SELECT * FROM leads WHERE id = ? AND (${scope.where})`)
+      .get(Number(leadId), ...scope.params);
+  }
+
   app.get('/api/health', (req, res) => res.json({ ok: true }));
 
   app.get('/api/users', (req, res) => {
@@ -35,9 +45,13 @@ export function createApp({ db, mailer = createMailer(db), clock = () => new Dat
   // Public enquiry form.
   app.post('/api/leads', async (req, res) => {
     const { name, email, phone, message, team, submission_id } = req.body ?? {};
+
     if (!name?.trim() || !email?.includes('@') || !message?.trim()) {
-      return res.status(400).json({ error: 'Name, a valid email and a message are required' });
+      return res.status(400).json({
+        error: 'Name, a valid email and a message are required',
+      });
     }
+
     const leadTeam = TEAMS.includes(team) ? team : 'sales';
 
     await mailer.send({
@@ -47,13 +61,16 @@ export function createApp({ db, mailer = createMailer(db), clock = () => new Dat
     });
 
     const result = db
-      .prepare('INSERT INTO leads (name, email, phone, message, team, submission_id) VALUES (?, ?, ?, ?, ?, ?)')
+      .prepare(
+        'INSERT INTO leads (name, email, phone, message, team, submission_id) VALUES (?, ?, ?, ?, ?, ?)',
+      )
       .run(name.trim(), email.trim(), phone ?? null, message.trim(), leadTeam, submission_id ?? null);
 
     if (clock().toDateString() !== counterDay) {
       counterDay = clock().toDateString();
       leadsToday = 0;
     }
+
     leadsToday += 1;
 
     res.status(201).json({ id: Number(result.lastInsertRowid) });
@@ -65,22 +82,37 @@ export function createApp({ db, mailer = createMailer(db), clock = () => new Dat
 
   app.get('/api/leads', requireUser, (req, res) => {
     const scope = leadScope(req.user);
+
     const leads = db
       .prepare(`SELECT * FROM leads WHERE ${scope.where} ORDER BY created_at DESC`)
       .all(...scope.params);
 
     const rows = leads.map((lead) => {
-      const owner = lead.owner_id ? db.prepare('SELECT name FROM users WHERE id = ?').get(lead.owner_id) : null;
-      const { count } = db.prepare('SELECT COUNT(*) AS count FROM notes WHERE lead_id = ?').get(lead.id);
-      return { ...lead, owner_name: owner?.name ?? null, notes_count: count };
+      const owner = lead.owner_id
+        ? db.prepare('SELECT name FROM users WHERE id = ?').get(lead.owner_id)
+        : null;
+
+      const { count } = db
+        .prepare('SELECT COUNT(*) AS count FROM notes WHERE lead_id = ?')
+        .get(lead.id);
+
+      return {
+        ...lead,
+        owner_name: owner?.name ?? null,
+        notes_count: count,
+      };
     });
 
     res.json(rows);
   });
 
+  // Get one lead only if the current user has permission to access it.
   app.get('/api/leads/:id', requireUser, (req, res) => {
-    const lead = db.prepare('SELECT * FROM leads WHERE id = ?').get(Number(req.params.id));
-    if (!lead) return res.status(404).json({ error: 'Lead not found' });
+    const lead = findAccessibleLead(req.user, req.params.id);
+
+    if (!lead) {
+      return res.status(404).json({ error: 'Lead not found' });
+    }
 
     const notes = db
       .prepare(
@@ -93,15 +125,24 @@ export function createApp({ db, mailer = createMailer(db), clock = () => new Dat
     res.json({ ...lead, notes });
   });
 
+  // Add a note only if the current user can access the lead.
   app.post('/api/leads/:id/notes', requireUser, (req, res) => {
     const text = req.body?.text?.trim();
-    if (!text) return res.status(400).json({ error: 'Note text is required' });
-    const lead = db.prepare('SELECT id FROM leads WHERE id = ?').get(Number(req.params.id));
-    if (!lead) return res.status(404).json({ error: 'Lead not found' });
+
+    if (!text) {
+      return res.status(400).json({ error: 'Note text is required' });
+    }
+
+    const lead = findAccessibleLead(req.user, req.params.id);
+
+    if (!lead) {
+      return res.status(404).json({ error: 'Lead not found' });
+    }
 
     const result = db
       .prepare('INSERT INTO notes (lead_id, author_id, body, content) VALUES (?, ?, ?, ?)')
       .run(lead.id, req.user.id, text, text);
+
     res.status(201).json({ id: Number(result.lastInsertRowid) });
   });
 

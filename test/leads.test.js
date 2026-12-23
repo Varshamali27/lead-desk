@@ -38,3 +38,50 @@ test('admin can list leads', async () => {
   assert.equal(res.body.length, 1);
   await t.close();
 });
+
+test('sales manager can only see sales team leads', async () => {
+  const t = await startTestServer();
+
+  addUser(t.db, { id: 1, role: 'manager', team: 'sales' });
+
+  // Create one Sales lead and one Accounts lead.
+  t.db.prepare(
+    `INSERT INTO leads (name, email, message, team)
+     VALUES (?, ?, ?, ?)`
+  ).run('Sales Person', 'sales@mail.example', 'Sales enquiry', 'sales');
+
+  t.db.prepare(
+    `INSERT INTO leads (name, email, message, team)
+     VALUES (?, ?, ?, ?)`
+  ).run('Accounts Person', 'accounts@mail.example', 'Accounts enquiry', 'accounts');
+
+  const res = await t.request('/api/leads', { userId: 1 });
+
+  assert.equal(res.status, 200);
+  assert.equal(res.body.length, 1);
+  assert.equal(res.body[0].team, 'sales');
+
+  await t.close();
+});
+
+
+test('sales manager cannot view an accounts lead directly', async () => {
+  const t = await startTestServer();
+
+  addUser(t.db, { id: 1, role: 'manager', team: 'sales' });
+
+  const result = t.db.prepare(
+    `INSERT INTO leads (name, email, message, team)
+     VALUES (?, ?, ?, ?)`
+  ).run('Accounts Person', 'accounts@mail.example', 'Accounts enquiry', 'accounts');
+
+  const leadId = Number(result.lastInsertRowid);
+
+  const res = await t.request(`/api/leads/${leadId}`, { userId: 1 });
+
+  assert.equal(res.status, 404);
+
+  await t.close();
+});
+
+
