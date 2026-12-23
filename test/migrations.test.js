@@ -56,17 +56,30 @@ test('migration 004 restores existing notes content from body', () => {
        VALUES (?, ?, ?)`,
     ).run(Number(lead.lastInsertRowid), 1, 'Important follow-up note');
 
-    // Apply the new migration 004.
+    // Apply migrations 004 and 005.
     const applied = migrate(db);
 
-    assert.deepEqual(applied, ['004_fix_note_content.sql']);
+    assert.deepEqual(applied, [
+      '004_fix_note_content.sql',
+      '005_unique_submission_id.sql',
+    ]);
 
+    // Verify that the old note content was restored.
     const note = db.prepare(
       'SELECT body, content FROM notes WHERE id = 1',
     ).get();
 
     assert.equal(note.content, 'Important follow-up note');
     assert.equal(note.content, note.body);
+
+    // Verify that the unique submission ID index exists.
+    const indexes = db.prepare(
+      'PRAGMA index_list(leads)',
+    ).all();
+
+    assert.ok(
+      indexes.some((index) => index.name === 'idx_leads_submission_id'),
+    );
   } finally {
     db.close();
   }
