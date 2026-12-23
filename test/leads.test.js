@@ -85,3 +85,20 @@ test('sales manager cannot view an accounts lead directly', async () => {
 });
 
 
+test('today leads count includes leads already stored in the database', async () => {
+  const t = await startTestServer();
+
+  t.db.prepare(
+    `INSERT INTO leads (name, email, message, team)
+     VALUES (?, ?, ?, ?)`,
+  ).run('Existing Lead', 'existing@mail.example', 'Hello', 'sales');
+
+  const res = await t.request('/api/stats');
+
+  assert.equal(res.status, 200);
+  assert.equal(res.body.leadsToday, 1);
+
+  await t.close();
+});
+
+
